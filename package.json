@@ -1,0 +1,30 @@
+{
+  "name": "codepocket",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CodePocket — Affordable uptime, API, SSL & webhook monitoring SaaS on Cloudflare Workers + D1",
+  "type": "module",
+  "main": "src/index.ts",
+  "license": "MIT",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply codepocket-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply codepocket-db --remote",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "launch": "./scripts/launch.sh",
+    "launch:dry": "./scripts/launch.sh --dry-run"
+  },
+  "dependencies": {
+    "hono": "^4.6.14"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20241127.0",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.8",
+    "wrangler": "^3.90.0"
+  }
+}

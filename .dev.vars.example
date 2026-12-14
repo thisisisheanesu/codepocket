@@ -1,0 +1,25 @@
+# Local development variables for `wrangler dev`
+# Copy to .dev.vars (gitignored)
+
+APP_URL=http://localhost:8787
+BILLING_PROVIDER=demo
+SESSION_SECRET=dev-session-secret-change-me-in-production-64-chars-minimum-value
+CRON_SECRET=dev-cron-secret-change-me-in-production
+EMAIL_FROM=alerts@codepocket.dev
+RESEND_API_KEY=
+
+# Dodo Payments (primary MoR for global & Zimbabwe)
+DODO_API_KEY=
+DODO_WEBHOOK_SECRET=
+DODO_PRODUCT_POCKET_MONTHLY=
+DODO_PRODUCT_POCKET_YEARLY=
+DODO_PRODUCT_TEAM_MONTHLY=
+DODO_PRODUCT_TEAM_YEARLY=
+
+# Stripe (optional alternative billing provider)
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=
+STRIPE_PRICE_POCKET_MONTHLY=
+STRIPE_PRICE_POCKET_YEARLY=
+STRIPE_PRICE_TEAM_MONTHLY=
+STRIPE_PRICE_TEAM_YEARLY=

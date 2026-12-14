@@ -1,0 +1,45 @@
+name = "codepocket"
+main = "src/index.ts"
+compatibility_date = "2024-11-27"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "codepocket-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[vars]
+APP_URL = "https://codepocket.dev"
+APP_NAME = "CodePocket"
+BILLING_PROVIDER = "dodo"
+EMAIL_FROM = "alerts@codepocket.dev"
+
+# Production custom domain route (uncomment after adding codepocket.dev to Cloudflare):
+# routes = [
+#   { pattern = "codepocket.dev", custom_domain = true },
+#   { pattern = "www.codepocket.dev", custom_domain = true }
+# ]
+
+# Secrets to configure via `wrangler secret put <NAME>`:
+# - SESSION_SECRET          (64-char random hex string)
+# - CRON_SECRET             (64-char random hex string)
+# - RESEND_API_KEY          (Resend API key for email alerts)
+# - DODO_API_KEY            (Dodo Payments API key)
+# - DODO_WEBHOOK_SECRET     (Dodo webhook signing secret)
+# - DODO_PRODUCT_POCKET_MONTHLY
+# - DODO_PRODUCT_POCKET_YEARLY
+# - DODO_PRODUCT_TEAM_MONTHLY
+# - DODO_PRODUCT_TEAM_YEARLY
+# - STRIPE_SECRET_KEY       (Optional: if BILLING_PROVIDER=stripe)
+# - STRIPE_WEBHOOK_SECRET   (Optional: if BILLING_PROVIDER=stripe)
+# - STRIPE_PRICE_POCKET_MONTHLY
+# - STRIPE_PRICE_POCKET_YEARLY
+# - STRIPE_PRICE_TEAM_MONTHLY
+# - STRIPE_PRICE_TEAM_YEARLY
