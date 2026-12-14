@@ -1,4 +1,5 @@
 import type { BillingCycle, BillingProvider, Env, PlanId, SafeUser } from './types';
+import { PLANS } from './plans';
 import { hmacSha256Base64, hmacSha256Hex, randomId, timingSafeEqual } from './security';
 
 export function getBillingProvider(env: Env): BillingProvider {
@@ -94,14 +95,15 @@ export async function createCheckoutSession(
     return { ok: true, url: checkoutUrl, provider: 'dodo' };
   }
 
-  // Stripe Checkout
+  // Stripe Checkout (uses configured STRIPE_PRICE_* if set, otherwise falls back to inline price_data)
   if (!env.STRIPE_SECRET_KEY) {
     return { ok: false, error: 'Stripe is not configured yet (missing STRIPE_SECRET_KEY)' };
   }
   const priceId = getStripePriceId(env, plan, cycle);
-  if (!priceId) {
-    return { ok: false, error: `Missing Stripe price ID for ${plan} (${cycle})` };
-  }
+  const planMeta = PLANS[plan];
+  const unitAmountCents = Math.round(
+    (cycle === 'yearly' ? planMeta.yearlyPriceUsd : planMeta.monthlyPriceUsd) * 100
+  );
 
   const form = new URLSearchParams();
   form.set('mode', 'subscription');
@@ -109,7 +111,21 @@ export async function createCheckoutSession(
   form.set('client_reference_id', user.id);
   form.set('success_url', `${appUrl}/app?billing=success`);
   form.set('cancel_url', `${appUrl}/app?billing=canceled`);
-  form.set('line_items[0][price]', priceId);
+  if (priceId) {
+    form.set('line_items[0][price]', priceId);
+  } else {
+    form.set('line_items[0][price_data][currency]', 'usd');
+    form.set('line_items[0][price_data][unit_amount]', String(unitAmountCents));
+    form.set(
+      'line_items[0][price_data][recurring][interval]',
+      cycle === 'yearly' ? 'year' : 'month'
+    );
+    form.set(
+      'line_items[0][price_data][product_data][name]',
+      `CodePocket ${planMeta.name} (${cycle === 'yearly' ? 'Yearly' : 'Monthly'})`
+    );
+    form.set('line_items[0][price_data][product_data][description]', planMeta.tagline);
+  }
   form.set('line_items[0][quantity]', '1');
   form.set('metadata[user_id]', user.id);
   form.set('metadata[plan]', plan);

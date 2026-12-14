@@ -12,13 +12,13 @@ crons = ["* * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "codepocket-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "616a91a6-1d37-4300-8e73-47b3e68e3a4a"
 migrations_dir = "migrations"
 
 [vars]
 APP_URL = "https://codepocket.dev"
 APP_NAME = "CodePocket"
-BILLING_PROVIDER = "dodo"
+BILLING_PROVIDER = "stripe"
 EMAIL_FROM = "alerts@codepocket.dev"
 
 # Production custom domain route (uncomment after adding codepocket.dev to Cloudflare):
