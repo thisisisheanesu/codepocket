@@ -2,9 +2,11 @@ node_modules/
 dist/
 .wrangler/
 .dev.vars
+.agents/
 .env
 .env.*
-!.dev.vars.example
+!.dev.vars
+.agents/.example
 *.log
 .DS_Store
 coverage/

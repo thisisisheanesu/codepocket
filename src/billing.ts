@@ -96,6 +96,8 @@ export async function createCheckoutSession(
   }
 
   // Stripe Checkout (uses configured STRIPE_PRICE_* if set, otherwise falls back to inline price_data)
+  // Best practices: omit payment_method_types (dynamic payment methods), reuse existing customer ID,
+  // allow promo codes, include {CHECKOUT_SESSION_ID} on success_url, and tag integration_identifier.
   if (!env.STRIPE_SECRET_KEY) {
     return { ok: false, error: 'Stripe is not configured yet (missing STRIPE_SECRET_KEY)' };
   }
@@ -105,11 +107,24 @@ export async function createCheckoutSession(
     (cycle === 'yearly' ? planMeta.yearlyPriceUsd : planMeta.monthlyPriceUsd) * 100
   );
 
+  const existingCustomer = await env.DB.prepare(
+    `SELECT external_customer_id FROM subscriptions
+     WHERE user_id = ? AND provider = 'stripe' AND external_customer_id IS NOT NULL
+     ORDER BY updated_at DESC LIMIT 1`
+  )
+    .bind(user.id)
+    .first<{ external_customer_id: string }>();
+
   const form = new URLSearchParams();
   form.set('mode', 'subscription');
-  form.set('customer_email', user.email);
+  if (existingCustomer?.external_customer_id) {
+    form.set('customer', existingCustomer.external_customer_id);
+  } else {
+    form.set('customer_email', user.email);
+  }
   form.set('client_reference_id', user.id);
-  form.set('success_url', `${appUrl}/app?billing=success`);
+  form.set('allow_promotion_codes', 'true');
+  form.set('success_url', `${appUrl}/app?billing=success&session_id={CHECKOUT_SESSION_ID}`);
   form.set('cancel_url', `${appUrl}/app?billing=canceled`);
   if (priceId) {
     form.set('line_items[0][price]', priceId);
@@ -426,6 +441,76 @@ export async function processDodoWebhook(
   return { ok: true, status: 200, message: `Processed ${eventType}` };
 }
 
+export async function createBillingPortalSession(
+  env: Env,
+  user: SafeUser
+): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+  if (getBillingProvider(env) !== 'stripe') {
+    return { ok: false, error: 'Customer Portal is only available for Stripe subscriptions' };
+  }
+  if (!env.STRIPE_SECRET_KEY) {
+    return { ok: false, error: 'Stripe is not configured yet (missing STRIPE_SECRET_KEY)' };
+  }
+
+  const sub = await env.DB.prepare(
+    `SELECT external_customer_id FROM subscriptions
+     WHERE user_id = ? AND provider = 'stripe' AND external_customer_id IS NOT NULL
+     ORDER BY updated_at DESC LIMIT 1`
+  )
+    .bind(user.id)
+    .first<{ external_customer_id: string }>();
+
+  if (!sub?.external_customer_id) {
+    return { ok: false, error: 'No Stripe customer found yet — upgrade to a paid plan first' };
+  }
+
+  const appUrl = (env.APP_URL || 'https://codepocket.dev').replace(/\/$/, '');
+  const form = new URLSearchParams();
+  form.set('customer', sub.external_customer_id);
+  form.set('return_url', `${appUrl}/app#billing`);
+
+  const res = await fetch('https://api.stripe.com/v1/billing_portal/sessions', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: form.toString(),
+  });
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    return { ok: false, error: `Stripe portal failed (${res.status}): ${text.slice(0, 140)}` };
+  }
+  const data = (await res.json()) as { url?: string };
+  if (!data.url) {
+    return { ok: false, error: 'Stripe did not return a portal URL' };
+  }
+  return { ok: true, url: data.url };
+}
+
+function resolvePlanFromPriceId(
+  env: Env,
+  priceId: string | undefined
+): { plan: PlanId; cycle: BillingCycle } | null {
+  if (!priceId) return null;
+  if (priceId === env.STRIPE_PRICE_POCKET_MONTHLY) return { plan: 'pocket', cycle: 'monthly' };
+  if (priceId === env.STRIPE_PRICE_POCKET_YEARLY) return { plan: 'pocket', cycle: 'yearly' };
+  if (priceId === env.STRIPE_PRICE_TEAM_MONTHLY) return { plan: 'team', cycle: 'monthly' };
+  if (priceId === env.STRIPE_PRICE_TEAM_YEARLY) return { plan: 'team', cycle: 'yearly' };
+  return null;
+}
+
+function extractStripePriceId(obj: Record<string, unknown>): string | undefined {
+  const items = obj.items as { data?: Array<{ price?: { id?: string } }> } | undefined;
+  const itemPrice = items?.data?.[0]?.price?.id;
+  if (itemPrice) return String(itemPrice);
+  const lines = obj.lines as { data?: Array<{ price?: { id?: string } }> } | undefined;
+  const linePrice = lines?.data?.[0]?.price?.id;
+  if (linePrice) return String(linePrice);
+  return undefined;
+}
+
 export async function processStripeWebhook(
   env: Env,
   rawBody: string,
@@ -462,44 +547,103 @@ export async function processStripeWebhook(
   const obj = (dataWrapper.object || {}) as Record<string, unknown>;
   const metadata = (obj.metadata || {}) as Record<string, unknown>;
 
-  let userId = String(metadata.user_id || obj.client_reference_id || '');
-  if (!userId && obj.customer_email) {
+  const isSubObject = eventType.startsWith('customer.subscription.');
+  const subId = isSubObject
+    ? String(obj.id || '')
+    : obj.subscription
+      ? String(obj.subscription)
+      : '';
+  const cusId = obj.customer ? String(obj.customer) : undefined;
+
+  // Prefer first-class Stripe resource IDs over metadata (Stripe best practice)
+  let existingSub: { user_id: string; plan: PlanId; billing_cycle: BillingCycle } | null = null;
+  if (subId) {
+    existingSub = await env.DB.prepare(
+      'SELECT user_id, plan, billing_cycle FROM subscriptions WHERE external_subscription_id = ? LIMIT 1'
+    )
+      .bind(subId)
+      .first<{ user_id: string; plan: PlanId; billing_cycle: BillingCycle }>();
+  }
+  if (!existingSub && cusId) {
+    existingSub = await env.DB.prepare(
+      `SELECT user_id, plan, billing_cycle FROM subscriptions
+       WHERE external_customer_id = ? AND provider = 'stripe'
+       ORDER BY updated_at DESC LIMIT 1`
+    )
+      .bind(cusId)
+      .first<{ user_id: string; plan: PlanId; billing_cycle: BillingCycle }>();
+  }
+
+  let userId =
+    existingSub?.user_id || String(obj.client_reference_id || metadata.user_id || '');
+  if (!userId && (obj.customer_email || (obj.customer_details as Record<string, unknown>)?.email)) {
+    const email = String(
+      obj.customer_email || (obj.customer_details as Record<string, unknown>)?.email
+    ).toLowerCase();
     const row = await env.DB.prepare('SELECT id FROM users WHERE email = ?')
-      .bind(String(obj.customer_email).toLowerCase())
+      .bind(email)
       .first<{ id: string }>();
     userId = row?.id || '';
-  }
-  if (!userId && obj.id) {
-    const subRow = await env.DB.prepare(
-      'SELECT user_id FROM subscriptions WHERE external_subscription_id = ?'
-    )
-      .bind(String(obj.id))
-      .first<{ user_id: string }>();
-    userId = subRow?.user_id || '';
   }
 
   if (!userId) {
     return { ok: true, status: 200, message: 'No matching user found; event recorded' };
   }
 
-  const plan = normalizePlan(metadata.plan);
-  const cycle = normalizeCycle(metadata.billing_cycle);
-  const subId = String(obj.subscription || obj.id || '');
-  const cusId = obj.customer ? String(obj.customer) : undefined;
+  const fromPrice = resolvePlanFromPriceId(env, extractStripePriceId(obj));
+  const plan: PlanId = fromPrice?.plan || (metadata.plan ? normalizePlan(metadata.plan) : existingSub?.plan || 'pocket');
+  const cycle: BillingCycle = fromPrice?.cycle || (metadata.billing_cycle ? normalizeCycle(metadata.billing_cycle) : existingSub?.billing_cycle || 'monthly');
   const periodEnd = typeof obj.current_period_end === 'number' ? obj.current_period_end : null;
 
-  if (
-    eventType === 'checkout.session.completed' ||
+  if (eventType === 'checkout.session.completed') {
+    // Gate fulfillment on payment_status !== 'unpaid' for async payment methods
+    if (String(obj.payment_status || '') === 'unpaid') {
+      return { ok: true, status: 200, message: 'Checkout session unpaid; awaiting async payment confirmation' };
+    }
+    await applyPlanChange(env, {
+      userId,
+      provider: 'stripe',
+      plan,
+      cycle,
+      status: 'active',
+      externalCustomerId: cusId,
+      externalSubscriptionId: subId || undefined,
+      currentPeriodEnd: periodEnd,
+    });
+  } else if (eventType === 'checkout.session.async_payment_succeeded') {
+    await applyPlanChange(env, {
+      userId,
+      provider: 'stripe',
+      plan,
+      cycle,
+      status: 'active',
+      externalCustomerId: cusId,
+      externalSubscriptionId: subId || undefined,
+      currentPeriodEnd: periodEnd,
+    });
+  } else if (eventType === 'checkout.session.async_payment_failed') {
+    await applyPlanChange(env, {
+      userId,
+      provider: 'stripe',
+      plan,
+      cycle,
+      status: 'past_due',
+      externalCustomerId: cusId,
+      externalSubscriptionId: subId || undefined,
+    });
+  } else if (
     eventType === 'customer.subscription.created' ||
     eventType === 'customer.subscription.updated'
   ) {
     const stripeStatus = String(obj.status || 'active');
     const mappedStatus =
-      stripeStatus === 'canceled'
+      stripeStatus === 'canceled' || stripeStatus === 'unpaid' || stripeStatus === 'incomplete_expired'
         ? 'canceled'
         : stripeStatus === 'past_due'
           ? 'past_due'
-          : 'active';
+          : stripeStatus === 'trialing'
+            ? 'trialing'
+            : 'active';
     await applyPlanChange(env, {
       userId,
       provider: 'stripe',
@@ -520,6 +664,54 @@ export async function processStripeWebhook(
       externalCustomerId: cusId,
       externalSubscriptionId: subId || undefined,
     });
+  } else if (eventType === 'invoice.paid') {
+    await applyPlanChange(env, {
+      userId,
+      provider: 'stripe',
+      plan,
+      cycle,
+      status: 'active',
+      externalCustomerId: cusId,
+      externalSubscriptionId: subId || undefined,
+      currentPeriodEnd: periodEnd,
+    });
+  } else if (eventType === 'invoice.payment_failed') {
+    await applyPlanChange(env, {
+      userId,
+      provider: 'stripe',
+      plan,
+      cycle,
+      status: 'past_due',
+      externalCustomerId: cusId,
+      externalSubscriptionId: subId || undefined,
+    });
+  } else if (
+    eventType === 'charge.dispute.created' ||
+    eventType === 'radar.early_fraud_warning.created'
+  ) {
+    // Flag subscription as past_due immediately on dispute or fraud signal
+    await applyPlanChange(env, {
+      userId,
+      provider: 'stripe',
+      plan,
+      cycle,
+      status: 'past_due',
+      externalCustomerId: cusId,
+      externalSubscriptionId: subId || undefined,
+    });
+  } else if (eventType === 'charge.refunded') {
+    const refundedFully = Boolean(obj.refunded);
+    if (refundedFully) {
+      await applyPlanChange(env, {
+        userId,
+        provider: 'stripe',
+        plan,
+        cycle,
+        status: 'canceled',
+        externalCustomerId: cusId,
+        externalSubscriptionId: subId || undefined,
+      });
+    }
   }
 
   return { ok: true, status: 200, message: `Processed ${eventType}` };

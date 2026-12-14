@@ -37,6 +37,7 @@ import { maskChannelConfig, sendTestAlert, validateChannelConfig } from './alert
 import { buildMonitorBadgeSvg } from './badges';
 import {
   applyPlanChange,
+  createBillingPortalSession,
   createCheckoutSession,
   getBillingProvider,
   processDodoWebhook,
@@ -909,18 +910,27 @@ app.delete('/api/status-pages/:id', requireAuth, async (c) => {
 
 app.get('/api/billing', requireAuth, async (c) => {
   const user = c.get('user')!;
-  const [monCnt, spCnt] = await Promise.all([
+  const [monCnt, spCnt, subRow] = await Promise.all([
     c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM monitors WHERE user_id = ?')
       .bind(user.id)
       .first<{ cnt: number }>(),
     c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM status_pages WHERE user_id = ?')
       .bind(user.id)
       .first<{ cnt: number }>(),
+    c.env.DB.prepare(
+      `SELECT external_customer_id, status FROM subscriptions
+       WHERE user_id = ? AND provider = 'stripe'
+       ORDER BY updated_at DESC LIMIT 1`
+    )
+      .bind(user.id)
+      .first<{ external_customer_id: string | null; status: string }>(),
   ]);
 
   return c.json({
     plan: user.plan,
     provider: getBillingProvider(c.env),
+    hasCustomerPortal: Boolean(subRow?.external_customer_id && getBillingProvider(c.env) === 'stripe'),
+    subscriptionStatus: subRow?.status || null,
     limits: getPlanLimits(user.plan),
     plans: PLANS,
     usage: {
@@ -928,6 +938,15 @@ app.get('/api/billing', requireAuth, async (c) => {
       statusPages: spCnt?.cnt || 0,
     },
   });
+});
+
+app.post('/api/billing/portal', requireAuth, async (c) => {
+  const user = c.get('user')!;
+  const result = await createBillingPortalSession(c.env, user);
+  if (!result.ok) {
+    return c.json({ error: result.error }, 400);
+  }
+  return c.json(result);
 });
 
 app.post('/api/billing/checkout', requireAuth, async (c) => {

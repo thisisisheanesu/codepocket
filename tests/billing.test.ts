@@ -282,4 +282,131 @@ describe('Dual Billing Engine (Dodo Payments, Stripe & Demo Mode)', () => {
     });
     expect(staleStripe.status).toBe(400);
   });
+
+  it('enforces Stripe best practices: unpaid gate, async payment, invoice lifecycle, risk events & Customer Portal', async () => {
+    const env = createTestEnv({ BILLING_PROVIDER: 'stripe' });
+    const { cookie, user } = await signupUser(env);
+    const ts = String(Math.floor(Date.now() / 1000));
+
+    async function sendStripeEvent(event: Record<string, unknown>) {
+      const body = JSON.stringify(event);
+      const sig = await hmacSha256Hex(env.STRIPE_WEBHOOK_SECRET!, `${ts}.${body}`);
+      return req(env, '/api/webhooks/stripe', {
+        method: 'POST',
+        headers: { 'stripe-signature': `t=${ts},v1=${sig}` },
+        body,
+      });
+    }
+
+    // 1. Unpaid checkout.session.completed MUST NOT grant access
+    const unpaidRes = await sendStripeEvent({
+      id: 'evt_unpaid_1',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_async_1',
+          payment_status: 'unpaid',
+          subscription: 'sub_async_1',
+          customer: 'cus_async_1',
+          client_reference_id: user.id,
+          metadata: { user_id: user.id, plan: 'pocket', billing_cycle: 'monthly' },
+        },
+      },
+    });
+    expect(unpaidRes.status).toBe(200);
+    const meStillFree = (await (
+      await req(env, '/api/auth/me', { headers: { Cookie: cookie } })
+    ).json()) as { user: { plan: string } };
+    expect(meStillFree.user.plan).toBe('free');
+
+    // 2. Async payment succeeded grants Pocket access & stores customer ID
+    const asyncOk = await sendStripeEvent({
+      id: 'evt_async_ok_1',
+      type: 'checkout.session.async_payment_succeeded',
+      data: {
+        object: {
+          id: 'cs_async_1',
+          payment_status: 'paid',
+          subscription: 'sub_async_1',
+          customer: 'cus_async_1',
+          client_reference_id: user.id,
+          metadata: { user_id: user.id, plan: 'pocket', billing_cycle: 'monthly' },
+        },
+      },
+    });
+    expect(asyncOk.status).toBe(200);
+    const mePocket = (await (
+      await req(env, '/api/auth/me', { headers: { Cookie: cookie } })
+    ).json()) as { user: { plan: string } };
+    expect(mePocket.user.plan).toBe('pocket');
+
+    // 3. Customer Portal endpoint uses stored Stripe customer ID
+    const billRes = await req(env, '/api/billing', { headers: { Cookie: cookie } });
+    const billData = (await billRes.json()) as { hasCustomerPortal: boolean };
+    expect(billData.hasCustomerPortal).toBe(true);
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ url: 'https://billing.stripe.com/p/session/test_123' }), {
+        status: 200,
+      })
+    );
+    const portalRes = await req(env, '/api/billing/portal', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+    });
+    expect(portalRes.status).toBe(200);
+    expect(((await portalRes.json()) as { url: string }).url).toContain('billing.stripe.com');
+
+    // 4. invoice.payment_failed resolves by subscription ID (no metadata) -> past_due
+    const failRes = await sendStripeEvent({
+      id: 'evt_inv_fail_1',
+      type: 'invoice.payment_failed',
+      data: {
+        object: {
+          id: 'in_1',
+          subscription: 'sub_async_1',
+          customer: 'cus_async_1',
+        },
+      },
+    });
+    expect(failRes.status).toBe(200);
+    const billAfterFail = (await (
+      await req(env, '/api/billing', { headers: { Cookie: cookie } })
+    ).json()) as { subscriptionStatus: string };
+    expect(billAfterFail.subscriptionStatus).toBe('past_due');
+
+    // 5. invoice.paid restores active status
+    await sendStripeEvent({
+      id: 'evt_inv_paid_1',
+      type: 'invoice.paid',
+      data: {
+        object: {
+          id: 'in_2',
+          subscription: 'sub_async_1',
+          customer: 'cus_async_1',
+        },
+      },
+    });
+    const billAfterPaid = (await (
+      await req(env, '/api/billing', { headers: { Cookie: cookie } })
+    ).json()) as { subscriptionStatus: string };
+    expect(billAfterPaid.subscriptionStatus).toBe('active');
+
+    // 6. Full refund downgrades subscription to canceled/free
+    await sendStripeEvent({
+      id: 'evt_refund_1',
+      type: 'charge.refunded',
+      data: {
+        object: {
+          id: 'ch_1',
+          customer: 'cus_async_1',
+          refunded: true,
+        },
+      },
+    });
+    const meRefunded = (await (
+      await req(env, '/api/auth/me', { headers: { Cookie: cookie } })
+    ).json()) as { user: { plan: string } };
+    expect(meRefunded.user.plan).toBe('free');
+  });
 });

@@ -219,6 +219,9 @@ export function renderDashboardPage(user: SafeUser, billingProvider: BillingProv
             <button class="btn btn-outline" type="button" onclick="window.__checkout('team')">
               Upgrade to Team — $12/mo ($115/yr)
             </button>
+            <button id="btn-billing-portal" class="btn btn-outline" type="button" style="display:none;" onclick="window.__openPortal()">
+              Manage Subscription &amp; Invoices (Stripe Portal)
+            </button>
             ${
               billingProvider === 'demo'
                 ? `<div style="padding:10px 12px;border-radius:8px;background:var(--warn-soft);color:var(--warn);font-size:0.83rem;">
@@ -559,6 +562,10 @@ export function renderDashboardPage(user: SafeUser, billingProvider: BillingProv
           '<span class="muted" style="font-size:0.84rem;">Min interval: ' + state.billing.limits.minIntervalSeconds + 's</span>' +
         '</div>' +
         '<div class="muted" style="font-size:0.86rem;">Monitors: <strong>' + state.billing.usage.monitors + ' / ' + state.billing.limits.maxMonitors + '</strong> • Status Pages: <strong>' + state.billing.usage.statusPages + ' / ' + state.billing.limits.maxStatusPages + '</strong></div>';
+      const portalBtn = document.getElementById('btn-billing-portal');
+      if (portalBtn) {
+        portalBtn.style.display = state.billing.hasCustomerPortal ? 'inline-flex' : 'none';
+      }
     }
 
     async function loadAll() {
@@ -781,6 +788,12 @@ export function renderDashboardPage(user: SafeUser, billingProvider: BillingProv
         } else if (r.url) {
           location.href = r.url;
         }
+      } catch (err) { toast(err.message, true); }
+    };
+    window.__openPortal = async () => {
+      try {
+        const r = await api('/api/billing/portal', { method: 'POST' });
+        if (r.url) location.href = r.url;
       } catch (err) { toast(err.message, true); }
     };
     window.__demoResetFree = async () => {
