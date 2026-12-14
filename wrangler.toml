@@ -21,11 +21,11 @@ APP_NAME = "CodePocket"
 BILLING_PROVIDER = "stripe"
 EMAIL_FROM = "alerts@codepocket.dev"
 
-# Production custom domain route (uncomment after adding codepocket.dev to Cloudflare):
-# routes = [
-#   { pattern = "codepocket.dev", custom_domain = true },
-#   { pattern = "www.codepocket.dev", custom_domain = true }
-# ]
+# Production custom domain routes (Cloudflare zone 2a076af64a28b002b05929c9543b33cc)
+routes = [
+  { pattern = "codepocket.dev", custom_domain = true },
+  { pattern = "www.codepocket.dev", custom_domain = true }
+]
 
 # Secrets to configure via `wrangler secret put <NAME>`:
 # - SESSION_SECRET          (64-char random hex string)
