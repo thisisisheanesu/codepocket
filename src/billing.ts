@@ -119,11 +119,15 @@ export async function createCheckoutSession(
   form.set('mode', 'subscription');
   if (existingCustomer?.external_customer_id) {
     form.set('customer', existingCustomer.external_customer_id);
+    form.set('customer_update[address]', 'auto');
+    form.set('customer_update[name]', 'auto');
   } else {
     form.set('customer_email', user.email);
   }
   form.set('client_reference_id', user.id);
   form.set('allow_promotion_codes', 'true');
+  form.set('automatic_tax[enabled]', 'true');
+  form.set('tax_id_collection[enabled]', 'true');
   form.set('success_url', `${appUrl}/app?billing=success&session_id={CHECKOUT_SESSION_ID}`);
   form.set('cancel_url', `${appUrl}/app?billing=canceled`);
   if (priceId) {
@@ -131,6 +135,7 @@ export async function createCheckoutSession(
   } else {
     form.set('line_items[0][price_data][currency]', 'usd');
     form.set('line_items[0][price_data][unit_amount]', String(unitAmountCents));
+    form.set('line_items[0][price_data][tax_behavior]', 'inclusive');
     form.set(
       'line_items[0][price_data][recurring][interval]',
       cycle === 'yearly' ? 'year' : 'month'
@@ -140,6 +145,7 @@ export async function createCheckoutSession(
       `CodePocket ${planMeta.name} (${cycle === 'yearly' ? 'Yearly' : 'Monthly'})`
     );
     form.set('line_items[0][price_data][product_data][description]', planMeta.tagline);
+    form.set('line_items[0][price_data][product_data][tax_code]', 'txcd_10103001');
   }
   form.set('line_items[0][quantity]', '1');
   form.set('metadata[user_id]', user.id);
