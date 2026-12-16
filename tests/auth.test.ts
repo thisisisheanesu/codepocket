@@ -183,5 +183,54 @@ describe('Authentication & Session Cookies', () => {
     });
     expect(pwRes.status).toBe(401);
     expect(((await pwRes.json()) as { error: string }).error).toContain('Continue with Google');
+
+    // Dashboard renders concrete production URL in REST API curl snippet (never literal ${location.origin})
+    const dashHtml = await (await req(env, '/app', { headers: { Cookie: sessionCookie } })).text();
+    expect(dashHtml).toContain('https://codepocket.dev/api/incidents');
+    expect(dashHtml).not.toContain('${location.origin}/api/incidents');
+
+    // Returning Google user re-login after logout reuses the same account (no duplicate user/channel)
+    await req(env, '/api/auth/logout', { method: 'POST', headers: { Cookie: sessionCookie } });
+    const start2 = await req(env, '/api/auth/google');
+    const state2 = new URL(start2.headers.get('location') || '').searchParams.get('state')!;
+    const stateCookie2 = (start2.headers.get('set-cookie') || '').split(';')[0];
+
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: 'goog_tok_2' }), { status: 200 })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            sub: 'google_sub_12345',
+            email: 'founder@codepocket.dev',
+            email_verified: true,
+            name: 'Google Founder',
+          }),
+          { status: 200 }
+        )
+      );
+
+    const cb2 = await req(env, `/api/auth/google/callback?code=returning_code&state=${state2}`, {
+      headers: { Cookie: stateCookie2 },
+    });
+    expect(cb2.status).toBe(302);
+    expect(cb2.headers.get('location')).toBe('/app');
+    const sessionCookie2 = (cb2.headers.get('set-cookie') || '').match(/cp_session=[^;,\s]+/)?.[0] || '';
+    const chRes2 = await req(env, '/api/channels', { headers: { Cookie: sessionCookie2 } });
+    const chData2 = (await chRes2.json()) as { channels: Array<{ type: string }> };
+    expect(chData2.channels).toHaveLength(1);
+  });
+
+  it('hides Continue with Google on /login and /signup when Google OAuth secrets are not configured', async () => {
+    const env = createTestEnv();
+    const loginHtml = await (await req(env, '/login')).text();
+    const signupHtml = await (await req(env, '/signup')).text();
+    expect(loginHtml).not.toContain('/api/auth/google');
+    expect(signupHtml).not.toContain('/api/auth/google');
+
+    const startRes = await req(env, '/api/auth/google');
+    expect(startRes.status).toBe(302);
+    expect(startRes.headers.get('location')).toContain('/login?error=');
   });
 });
