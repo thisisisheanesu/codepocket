@@ -360,11 +360,14 @@ export async function runCheckForMonitor(
   return { checkRun, incidentOpened, incidentResolved, alertsSent };
 }
 
+export const CRON_GRACE_SECONDS = 5;
+
 export async function runScheduledChecks(
   env: Env,
   nowSec = Math.floor(Date.now() / 1000),
-  limit = 50
+  limit = 100
 ): Promise<{ checked: number; up: number; down: number; incidentsOpened: number; incidentsResolved: number }> {
+  const dueThreshold = nowSec + CRON_GRACE_SECONDS;
   const due = await env.DB.prepare(
     `SELECT m.*, u.plan AS user_plan
      FROM monitors m
@@ -373,7 +376,7 @@ export async function runScheduledChecks(
      ORDER BY m.next_check_at ASC
      LIMIT ?`
   )
-    .bind(nowSec, limit)
+    .bind(dueThreshold, limit)
     .all<MonitorRow & { user_plan: PlanId }>();
 
   const monitors = due.results || [];

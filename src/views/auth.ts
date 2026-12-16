@@ -1,21 +1,122 @@
-import { escapeHtml } from '../security';
+import { escapeHtml, validateExternalUrl } from '../security';
 import { renderPageShell } from './layout';
+
+export interface AuthIntent {
+  plan?: 'pocket' | 'team';
+  period?: 'monthly' | 'yearly';
+  prefillUrl?: string;
+  prefillStatus?: number;
+}
+
+export function parseAuthIntent(query: {
+  plan?: string | undefined;
+  period?: string | undefined;
+  cycle?: string | undefined;
+  prefill_url?: string | undefined;
+  prefill_status?: string | undefined;
+}): AuthIntent {
+  const intent: AuthIntent = {};
+  if (query.plan === 'pocket' || query.plan === 'team') {
+    intent.plan = query.plan;
+    const rawPeriod = query.period || query.cycle;
+    intent.period = rawPeriod === 'yearly' ? 'yearly' : 'monthly';
+  }
+  if (query.prefill_url) {
+    const check = validateExternalUrl(query.prefill_url);
+    if (check.ok && check.normalizedUrl) {
+      intent.prefillUrl = check.normalizedUrl;
+    }
+  }
+  if (query.prefill_status) {
+    const code = Number(query.prefill_status);
+    if (Number.isInteger(code) && code >= 100 && code <= 599) {
+      intent.prefillStatus = code;
+    }
+  }
+  return intent;
+}
+
+export function buildIntentQueryString(intent: AuthIntent): string {
+  const params = new URLSearchParams();
+  if (intent.plan) {
+    params.set('plan', intent.plan);
+    params.set('period', intent.period || 'monthly');
+  }
+  if (intent.prefillUrl) {
+    params.set('prefill_url', intent.prefillUrl);
+    if (intent.prefillStatus) {
+      params.set('prefill_status', String(intent.prefillStatus));
+    }
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export function buildAppNextUrl(intent: AuthIntent): string {
+  const qs = buildIntentQueryString(intent);
+  if (intent.plan) {
+    return `/app${qs}#billing`;
+  }
+  if (qs) {
+    return `/app${qs}`;
+  }
+  return '/app';
+}
+
+export function sanitizeInternalNextPath(raw: string | undefined): string {
+  if (!raw) return '/app';
+  const trimmed = raw.trim();
+  if (
+    trimmed.length > 600 ||
+    !trimmed.startsWith('/app') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('\r') ||
+    trimmed.includes('\n')
+  ) {
+    return '/app';
+  }
+  return trimmed;
+}
 
 export function renderAuthPage(
   mode: 'login' | 'signup',
   selectedPlan?: string,
-  options?: { googleEnabled?: boolean; errorMessage?: string }
+  options?: {
+    googleEnabled?: boolean;
+    errorMessage?: string;
+    intent?: AuthIntent;
+  }
 ): string {
   const isSignup = mode === 'signup';
   const googleEnabled = Boolean(options?.googleEnabled);
   const initialError = options?.errorMessage ? escapeHtml(options.errorMessage) : '';
-  const planNote =
-    isSignup && (selectedPlan === 'pocket' || selectedPlan === 'team')
-      ? `<p class="pill pill-up" style="margin:0 0 16px;">Selected plan: ${escapeHtml(selectedPlan.toUpperCase())} (upgrade right inside dashboard)</p>`
-      : '';
+  const intent: AuthIntent = options?.intent || (selectedPlan === 'pocket' || selectedPlan === 'team' ? { plan: selectedPlan, period: 'monthly' } : {});
+  const intentQs = buildIntentQueryString(intent);
+  const nextUrl = buildAppNextUrl(intent);
+
+  const planPriceLabel =
+    intent.plan === 'pocket'
+      ? intent.period === 'yearly'
+        ? '$48/year'
+        : '$5/month'
+      : intent.plan === 'team'
+        ? intent.period === 'yearly'
+          ? '$115/year'
+          : '$12/month'
+        : '';
+
+  const planNote = intent.plan
+    ? `<p class="pill pill-up" style="margin:0 0 12px;">Selected plan: ${escapeHtml(intent.plan.toUpperCase())} (${escapeHtml(planPriceLabel)}) — checkout opens right after sign-in</p>`
+    : '';
+
+  const prefillNote = intent.prefillUrl
+    ? `<p class="pill pill-up" style="margin:0 0 12px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Monitor ready: <span class="mono">${escapeHtml(intent.prefillUrl)}</span></p>`
+    : '';
+
+  const googleHref = `/api/auth/google${intentQs}`;
 
   const googleBtn = googleEnabled
-    ? `<a href="/api/auth/google" class="btn btn-outline" style="width:100%;justify-content:center;gap:10px;background:#fff;color:#1f2937;border-color:#d1d5db;font-weight:600;margin-bottom:16px;">
+    ? `<a href="${escapeHtml(googleHref)}" class="btn btn-outline" style="width:100%;justify-content:center;gap:10px;background:#fff;color:#1f2937;border-color:#d1d5db;font-weight:600;margin-bottom:16px;">
           <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
             <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
             <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
@@ -40,6 +141,7 @@ export function renderAuthPage(
           ${isSignup ? 'Start monitoring up to 3 endpoints free — no credit card required.' : 'Log in to manage your monitors, alerts, and status pages.'}
         </p>
         ${planNote}
+        ${prefillNote}
         <div id="auth-error" style="display:${initialError ? 'block' : 'none'};padding:10px 12px;border-radius:8px;background:var(--danger-soft);color:var(--danger);font-size:0.88rem;margin-bottom:14px;">${initialError}</div>
         ${googleBtn}
         <form id="auth-form" style="display:grid;gap:14px;">
@@ -66,8 +168,8 @@ export function renderAuthPage(
         <p class="muted" style="margin:18px 0 0;font-size:0.88rem;text-align:center;">
           ${
             isSignup
-              ? 'Already have an account? <a href="/login" style="color:var(--accent);font-weight:600;">Log in</a>'
-              : 'New to CodePocket? <a href="/signup" style="color:var(--accent);font-weight:600;">Create a free account</a>'
+              ? `Already have an account? <a href="/login${escapeHtml(intentQs)}" style="color:var(--accent);font-weight:600;">Log in</a>`
+              : `New to CodePocket? <a href="/signup${escapeHtml(intentQs)}" style="color:var(--accent);font-weight:600;">Create a free account</a>`
           }
         </p>
       </div>
@@ -80,6 +182,7 @@ export function renderAuthPage(
     const form = document.getElementById('auth-form');
     const errBox = document.getElementById('auth-error');
     const btn = document.getElementById('auth-submit');
+    const nextUrl = ${JSON.stringify(nextUrl)};
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       errBox.style.display = 'none';
@@ -103,7 +206,7 @@ export function renderAuthPage(
           btn.disabled = false;
           return;
         }
-        window.location.href = '/app';
+        window.location.href = nextUrl;
       } catch {
         errBox.textContent = 'Network error. Please try again.';
         errBox.style.display = 'block';
@@ -115,6 +218,7 @@ export function renderAuthPage(
 
   return renderPageShell({
     title: isSignup ? 'Sign Up — CodePocket' : 'Log In — CodePocket',
+    noindex: true,
     user: null,
     body,
     extraScript,

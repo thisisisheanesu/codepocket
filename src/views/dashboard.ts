@@ -47,6 +47,7 @@ export function renderDashboardPage(user: SafeUser, billingProvider: BillingProv
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Dashboard — CodePocket</title>
+  <meta name="robots" content="noindex, nofollow" />
   <style>${BASE_CSS}${dashCss}</style>
   ${THEME_SCRIPT}
 </head>
@@ -204,6 +205,18 @@ export function renderDashboardPage(user: SafeUser, billingProvider: BillingProv
 
     <!-- BILLING & API PANEL -->
     <section id="panel-billing" class="panel">
+      <div id="checkout-intent-banner" class="card" style="display:none;margin-bottom:18px;border-color:var(--accent);background:var(--accent-soft);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;">
+          <div>
+            <strong id="checkout-intent-title" style="font-size:1.05rem;">Complete your upgrade</strong>
+            <div id="checkout-intent-sub" class="muted" style="font-size:0.86rem;margin-top:2px;"></div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="checkout-intent-btn" class="btn btn-primary" type="button">Continue to Checkout →</button>
+            <button id="checkout-intent-dismiss" class="btn btn-outline btn-sm" type="button">Stay on Free</button>
+          </div>
+        </div>
+      </div>
       <div class="grid grid-2">
         <div class="card">
           <h3 style="margin-top:0;">Your Plan &amp; Upgrades</h3>
@@ -284,8 +297,7 @@ export function renderDashboardPage(user: SafeUser, billingProvider: BillingProv
             <label class="label">Interval (sec)</label>
             <select id="m-interval" class="select">
               <option value="300">5 min (Free+)</option>
-              <option value="60">1 min (Pocket+)</option>
-              <option value="30">30 sec (Team)</option>
+              <option value="60">1 min (Pocket &amp; Team)</option>
             </select>
           </div>
           <div>
@@ -332,6 +344,7 @@ export function renderDashboardPage(user: SafeUser, billingProvider: BillingProv
 
   <script>
   (function(){
+    const initialPlan = ${JSON.stringify(user.plan)};
     const state = {
       billingCycle: 'monthly',
       monitors: [],
@@ -448,7 +461,7 @@ export function renderDashboardPage(user: SafeUser, billingProvider: BillingProv
           const c = b.status === 'up' ? 'var(--accent)' : b.status === 'degraded' ? 'var(--warn)' : b.status === 'down' ? 'var(--danger)' : 'var(--border)';
           return '<i style="height:100%;background:' + c + ';" title="' + esc(b.date + (b.uptime != null ? ': ' + b.uptime + '%' : ': no data')) + '"></i>';
         }).join('');
-        const badgeMd = '![Uptime](' + location.origin + '/badge/' + m.id + '.svg)';
+        const badgeMd = '[![Uptime](' + location.origin + '/badge/' + m.id + '.svg)](https://codepocket.dev/?ref=badge)';
 
         return '<div class="card" style="padding:18px;">' +
           '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;">' +
@@ -595,14 +608,18 @@ export function renderDashboardPage(user: SafeUser, billingProvider: BillingProv
 
     // Monitor Modal
     const modal = document.getElementById('monitor-modal');
-    function openModal(mon) {
+    function getDefaultIntervalSec() {
+      const curPlan = (state.billing && state.billing.plan) || initialPlan;
+      return (curPlan === 'pocket' || curPlan === 'team') ? '60' : '300';
+    }
+    function openModal(mon, prefill) {
       document.getElementById('modal-title').textContent = mon ? 'Edit Monitor' : 'New Monitor';
       document.getElementById('m-id').value = mon ? mon.id : '';
-      document.getElementById('m-name').value = mon ? mon.name : '';
-      document.getElementById('m-url').value = mon ? mon.url : '';
+      document.getElementById('m-name').value = mon ? mon.name : (prefill?.name || '');
+      document.getElementById('m-url').value = mon ? mon.url : (prefill?.url || '');
       document.getElementById('m-method').value = mon ? mon.method : 'GET';
-      document.getElementById('m-status').value = mon ? mon.expected_status : 200;
-      document.getElementById('m-interval').value = mon ? String(mon.interval_seconds) : '300';
+      document.getElementById('m-status').value = mon ? mon.expected_status : (prefill?.status || 200);
+      document.getElementById('m-interval').value = mon ? String(mon.interval_seconds) : getDefaultIntervalSec();
       document.getElementById('m-timeout').value = mon ? mon.timeout_ms : 10000;
       document.getElementById('m-keyword').value = mon?.keyword || '';
       document.getElementById('m-json-path').value = mon?.json_path || '';
@@ -768,13 +785,14 @@ export function renderDashboardPage(user: SafeUser, billingProvider: BillingProv
     };
 
     // Billing
-    document.querySelectorAll('[data-bill-cycle]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.billingCycle = btn.getAttribute('data-bill-cycle');
-        document.querySelectorAll('[data-bill-cycle]').forEach((b) => {
-          b.className = 'btn btn-sm ' + (b === btn ? 'btn-primary' : 'btn-outline');
-        });
+    function setBillingCycle(cycle) {
+      state.billingCycle = cycle === 'yearly' ? 'yearly' : 'monthly';
+      document.querySelectorAll('[data-bill-cycle]').forEach((b) => {
+        b.className = 'btn btn-sm ' + (b.getAttribute('data-bill-cycle') === state.billingCycle ? 'btn-primary' : 'btn-outline');
       });
+    }
+    document.querySelectorAll('[data-bill-cycle]').forEach((btn) => {
+      btn.addEventListener('click', () => setBillingCycle(btn.getAttribute('data-bill-cycle')));
     });
     window.__checkout = async (plan) => {
       try {
@@ -786,6 +804,9 @@ export function renderDashboardPage(user: SafeUser, billingProvider: BillingProv
           toast('Plan switched to ' + plan.toUpperCase() + ' (demo mode)');
           loadAll();
         } else if (r.url) {
+          if (r.redirectedToPortal) {
+            toast('Opening Stripe Customer Portal to switch or manage your plan...');
+          }
           location.href = r.url;
         }
       } catch (err) { toast(err.message, true); }
@@ -803,6 +824,57 @@ export function renderDashboardPage(user: SafeUser, billingProvider: BillingProv
         loadAll();
       } catch (err) { toast(err.message, true); }
     };
+
+    // Handle onboarding & purchase intent query parameters (?plan=&period=, ?prefill_url=, ?billing=)
+    const qs = new URLSearchParams(location.search);
+    const intentPlan = qs.get('plan');
+    const intentPeriod = qs.get('period') || qs.get('cycle');
+    const prefillUrl = qs.get('prefill_url');
+    const prefillStatusRaw = qs.get('prefill_status');
+    const billingResult = qs.get('billing');
+
+    if (billingResult === 'success') {
+      toast('Payment received! Confirming your upgraded plan...');
+    } else if (billingResult === 'canceled') {
+      toast('Checkout canceled. Your current plan is unchanged.', true);
+    }
+
+    if (intentPlan === 'pocket' || intentPlan === 'team') {
+      const cycle = intentPeriod === 'yearly' ? 'yearly' : 'monthly';
+      setBillingCycle(cycle);
+      const tabBtn = document.querySelector('[data-tab="billing"]');
+      if (tabBtn) tabBtn.click();
+      const banner = document.getElementById('checkout-intent-banner');
+      if (banner && initialPlan === 'free') {
+        const priceLabel = intentPlan === 'pocket'
+          ? (cycle === 'yearly' ? '$48/year ($4/mo)' : '$5/month')
+          : (cycle === 'yearly' ? '$115/year ($9.58/mo)' : '$12/month');
+        const label = intentPlan === 'pocket' ? 'Pocket (25 monitors, 1-min checks)' : 'Team (100 monitors, 1-min checks)';
+        document.getElementById('checkout-intent-title').textContent = 'Ready to upgrade to ' + label;
+        document.getElementById('checkout-intent-sub').textContent = 'Selected billing: ' + priceLabel + '. Secure checkout powered by Stripe.';
+        const goBtn = document.getElementById('checkout-intent-btn');
+        goBtn.textContent = 'Continue to Checkout — ' + priceLabel + ' →';
+        goBtn.onclick = () => window.__checkout(intentPlan);
+        document.getElementById('checkout-intent-dismiss').onclick = () => { banner.style.display = 'none'; };
+        banner.style.display = 'block';
+      }
+    }
+
+    if (prefillUrl && /^https?:\\/\\//i.test(prefillUrl)) {
+      let derivedName = 'My Endpoint';
+      try {
+        derivedName = new URL(prefillUrl).hostname;
+      } catch {}
+      const parsedStatus = Number(prefillStatusRaw);
+      const prefillStatus = Number.isInteger(parsedStatus) && parsedStatus >= 100 && parsedStatus <= 599 ? parsedStatus : 200;
+      if (intentPlan !== 'pocket' && intentPlan !== 'team') {
+        openModal(null, { name: derivedName, url: prefillUrl, status: prefillStatus });
+      }
+      try {
+        const cleanUrl = location.pathname + location.hash;
+        history.replaceState(null, '', cleanUrl);
+      } catch {}
+    }
 
     loadAll();
   })();

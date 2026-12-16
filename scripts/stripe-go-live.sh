@@ -111,7 +111,7 @@ function putSecret(name, value) {
 
   const teamProd = await stripeReq("POST", "/products", {
     name: "CodePocket Team",
-    description: "100 monitors, 30-sec checks, 5 public status pages, incident API & priority webhook retries",
+    description: "100 monitors, 1-min checks, 5 public status pages, custom headers, incident API & webhook retries",
     tax_code: "txcd_10103001",
     "metadata[plan]": "team",
   });
@@ -170,6 +170,7 @@ function putSecret(name, value) {
       "customer.subscription.updated",
       "customer.subscription.deleted",
       "invoice.paid",
+      "invoice.payment_succeeded",
       "invoice.payment_failed",
       "charge.dispute.created",
       "charge.refunded",

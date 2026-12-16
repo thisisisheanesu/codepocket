@@ -244,7 +244,7 @@ describe('Monitoring Engine, Incident State Machine & Alert Channels', () => {
     await req(env, '/api/monitors', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: team.cookie },
-      body: JSON.stringify({ name: 'Cron Target', url: 'https://cron.example.com', interval_seconds: 30 }),
+      body: JSON.stringify({ name: 'Cron Target', url: 'https://cron.example.com', interval_seconds: 60 }),
     });
 
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('ok', { status: 200 }));

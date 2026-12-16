@@ -6,6 +6,12 @@ export const BRAND_LOGO_SVG = `<svg width="24" height="24" viewBox="0 0 24 24" f
   <path d="M6.5 13h2.8l1.6-4.2 2.4 6.4 1.5-3.2H17.5" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>`;
 
+const FAVICON_DATA_URI =
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#0b0f17"/><path d="M5.5 13h3l1.7-4.5 2.6 7 1.7-3.5H18.5" stroke="#10b981" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  );
+
 export const BASE_CSS = `
 :root {
   --bg: #0b0f17;
@@ -15,7 +21,8 @@ export const BASE_CSS = `
   --text: #f1f5f9;
   --text-muted: #94a3b8;
   --accent: #10b981;
-  --accent-hover: #059669;
+  --accent-hover: #34d399;
+  --btn-primary-text: #06281e;
   --accent-soft: rgba(16, 185, 129, 0.14);
   --blue: #38bdf8;
   --danger: #ef4444;
@@ -34,9 +41,10 @@ export const BASE_CSS = `
   --border: #e2e8f0;
   --text: #0f172a;
   --text-muted: #475569;
-  --accent: #059669;
-  --accent-hover: #047857;
-  --accent-soft: rgba(5, 150, 105, 0.12);
+  --accent: #047857;
+  --accent-hover: #065f46;
+  --btn-primary-text: #ffffff;
+  --accent-soft: rgba(4, 120, 87, 0.12);
   --blue: #0284c7;
   --danger: #dc2626;
   --danger-soft: rgba(220, 38, 38, 0.1);
@@ -86,7 +94,7 @@ code, pre, .mono { font-family: var(--font-mono); }
 }
 .btn:hover { filter: brightness(1.06); }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-.btn-primary { background: var(--accent); color: #fff; }
+.btn-primary { background: var(--accent); color: var(--btn-primary-text); font-weight: 700; }
 .btn-primary:hover { background: var(--accent-hover); filter: none; }
 .btn-outline { background: transparent; border-color: var(--border); color: var(--text); }
 .btn-outline:hover { background: var(--bg-subtle); }
@@ -145,6 +153,9 @@ th { color: var(--text-muted); font-weight: 600; font-size: 0.8rem; text-transfo
   .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
   .nav-links { display: none; }
 }
+@media (max-width: 520px) {
+  .brand-badge, .hide-xs { display: none; }
+}
 `;
 
 export const THEME_SCRIPT = `
@@ -166,24 +177,37 @@ export const THEME_SCRIPT = `
 export function renderPageShell(opts: {
   title: string;
   description?: string;
+  canonicalPath?: string;
+  ogTitle?: string;
+  ogDescription?: string;
+  ogImage?: string;
+  noindex?: boolean;
   user?: SafeUser | null;
   body: string;
   extraCss?: string;
   extraScript?: string;
   hideFooter?: boolean;
 }): string {
+  const siteOrigin = 'https://codepocket.dev';
   const title = escapeHtml(opts.title);
-  const desc = escapeHtml(
+  const rawDesc =
     opts.description ||
-      'CodePocket — Affordable uptime, API, SSL & webhook monitoring for indie founders and developers.'
-  );
+    'Monitor websites and APIs with 1-minute checks, JSON assertions, and Telegram, Discord, Slack or email alerts. 25 monitors for $5/mo, or start with 3 free.';
+  const desc = escapeHtml(rawDesc);
+  const canonicalUrl = opts.canonicalPath
+    ? `${siteOrigin}${opts.canonicalPath.startsWith('/') ? opts.canonicalPath : '/' + opts.canonicalPath}`
+    : '';
+  const ogTitle = escapeHtml(opts.ogTitle || opts.title);
+  const ogDesc = escapeHtml(opts.ogDescription || rawDesc);
+  const ogImage = escapeHtml(opts.ogImage || `${siteOrigin}/og.svg`);
+  const ogUrl = escapeHtml(canonicalUrl || `${siteOrigin}/`);
 
   const navRight = opts.user
     ? `<a class="btn btn-sm btn-primary" href="/app">Dashboard</a>
-       <button class="btn btn-sm btn-outline" type="button" onclick="window.__toggleTheme()" title="Toggle theme">Theme</button>`
+       <button class="btn btn-sm btn-outline hide-xs" type="button" onclick="window.__toggleTheme()" title="Toggle theme">Theme</button>`
     : `<a class="btn btn-sm btn-outline" href="/login">Log in</a>
        <a class="btn btn-sm btn-primary" href="/signup">Start free</a>
-       <button class="btn btn-sm btn-outline" type="button" onclick="window.__toggleTheme()" title="Toggle theme">Theme</button>`;
+       <button class="btn btn-sm btn-outline hide-xs" type="button" onclick="window.__toggleTheme()" title="Toggle theme">Theme</button>`;
 
   return `<!doctype html>
 <html lang="en" data-theme="dark">
@@ -192,6 +216,21 @@ export function renderPageShell(opts: {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${title}</title>
   <meta name="description" content="${desc}" />
+  <link rel="icon" type="image/svg+xml" href="${FAVICON_DATA_URI}" />
+  ${canonicalUrl ? `<link rel="canonical" href="${escapeHtml(canonicalUrl)}" />` : ''}
+  ${opts.noindex ? `<meta name="robots" content="noindex, nofollow" />` : ''}
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="CodePocket" />
+  <meta property="og:title" content="${ogTitle}" />
+  <meta property="og:description" content="${ogDesc}" />
+  <meta property="og:url" content="${ogUrl}" />
+  <meta property="og:image" content="${ogImage}" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${ogTitle}" />
+  <meta name="twitter:description" content="${ogDesc}" />
+  <meta name="twitter:image" content="${ogImage}" />
   <style>${BASE_CSS}${opts.extraCss || ''}</style>
   ${THEME_SCRIPT}
 </head>
@@ -205,9 +244,10 @@ export function renderPageShell(opts: {
       </a>
       <nav class="nav-links">
         <a href="/#ping">Live Check</a>
-        <a href="/#features">Features</a>
         <a href="/#pricing">Pricing</a>
-        <a href="/#compare">Compare</a>
+        <a href="/tools/api-latency-test">API Tester</a>
+        <a href="/tools/ssl-checker">SSL Checker</a>
+        <a href="/vs/uptimerobot">Compare</a>
       </nav>
       <div class="nav-actions">${navRight}</div>
     </div>
@@ -220,9 +260,13 @@ export function renderPageShell(opts: {
     <div class="container footer-inner">
       <div style="display:flex;align-items:center;gap:10px;">
         ${BRAND_LOGO_SVG}
-        <span><strong>CodePocket</strong> — Uptime, API &amp; SSL monitoring at indie-friendly pricing.</span>
+        <span><strong>CodePocket</strong> — Uptime &amp; JSON API monitoring for indie developers.</span>
       </div>
-      <div style="display:flex;gap:18px;flex-wrap:wrap;">
+      <div style="display:flex;gap:16px;flex-wrap:wrap;">
+        <a href="/vs/uptimerobot">vs UptimeRobot</a>
+        <a href="/vs/betterstack">vs Better Stack</a>
+        <a href="/tools/ssl-checker">SSL Checker</a>
+        <a href="/tools/api-latency-test">API Latency Test</a>
         <a href="/#pricing">Pricing</a>
         <a href="/terms">Terms</a>
         <a href="/privacy">Privacy</a>

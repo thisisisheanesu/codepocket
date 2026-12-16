@@ -69,7 +69,7 @@ describe('Monitors CRUD & Plan Limit Enforcement', () => {
     expect(sslRes.status).toBe(403);
   });
 
-  it('enforces Pocket vs Team features (60s/assertions/SSL on Pocket; 30s & custom headers on Team)', async () => {
+  it('enforces Pocket vs Team features (60s/assertions/SSL on Pocket; 60s min & custom headers on Team)', async () => {
     const env = createTestEnv();
     const pocket = await signupUser(env, { plan: 'pocket' });
 
@@ -111,15 +111,26 @@ describe('Monitors CRUD & Plan Limit Enforcement', () => {
     });
     expect(pocket30s.status).toBe(403);
 
-    // Team allows 30s + custom headers
+    // Team enforces honest 60s minimum interval (rejects 30s) and allows custom headers
     const team = await signupUser(env, { plan: 'team' });
+    const team30s = await req(env, '/api/monitors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: team.cookie },
+      body: JSON.stringify({
+        name: 'Team Sub-Minute',
+        url: 'https://api.example.com/v2/health',
+        interval_seconds: 30,
+      }),
+    });
+    expect(team30s.status).toBe(403);
+
     const teamOk = await req(env, '/api/monitors', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: team.cookie },
       body: JSON.stringify({
         name: 'Team Critical API',
         url: 'https://api.example.com/v2/health',
-        interval_seconds: 30,
+        interval_seconds: 60,
         headers: { 'X-Health-Key': 'topsecret' },
         check_ssl: true,
       }),

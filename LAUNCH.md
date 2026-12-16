@@ -131,7 +131,7 @@ Also add GitHub Actions repository secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_
 > Stack: Cloudflare Workers + D1 + Hono + TypeScript, with native Web Crypto PBKDF2 auth and Cron Triggers running checks every minute. Because fixed infra costs are near-zero on Workers, pricing stays simple:
 > - Free: 3 monitors, 5-min checks, email alerts, 1 public status page
 > - Pocket ($5/mo or $48/yr): 25 monitors, 1-min checks, Telegram/Discord/Slack/HMAC-signed Webhook/Email, keyword & JSON path assertions, SSL check, SVG badges
-> - Team ($12/mo or $115/yr): 100 monitors, 30-sec checks, 5 status pages, custom headers, incident history API, priority webhook retries
+> - Team ($12/mo or $115/yr): 100 monitors, 1-min checks, 5 status pages, custom headers, incident history API, 3x webhook delivery retries
 >
 > You can test any public URL right on the homepage without signing up (SSRF-guarded against private IPs). Feedback on edge checks, alert noise reduction, or missing assertions is very welcome!
 

@@ -32,6 +32,7 @@ import {
 } from './auth';
 import {
   executeProbe,
+  extractJsonPath,
   getMonitorStats,
   runCheckForMonitor,
   runScheduledChecks,
@@ -47,10 +48,42 @@ import {
   processStripeWebhook,
 } from './billing';
 import { renderLandingPage } from './views/landing';
-import { renderAuthPage } from './views/auth';
+import {
+  buildAppNextUrl,
+  parseAuthIntent,
+  renderAuthPage,
+  sanitizeInternalNextPath,
+} from './views/auth';
 import { renderPrivacyPage, renderTermsPage } from './views/legal';
 import { renderPublicStatusPage, type StatusPageMonitorView } from './views/status-page';
 import { renderDashboardPage } from './views/dashboard';
+import {
+  buildOgCardSvg,
+  renderApiLatencyTestPage,
+  renderSslCheckerPage,
+  renderVsBetterStackPage,
+  renderVsUptimeRobotPage,
+} from './views/seo';
+import {
+  runLifecycleEmailChecks,
+  sendLifecycleEmail,
+  verifyUnsubscribeSignature,
+} from './lifecycle';
+
+function waitUntilSafe(
+  c: { executionCtx: { waitUntil(promise: Promise<unknown>): void } },
+  fn: () => Promise<unknown>
+): void {
+  let ctx: { waitUntil(promise: Promise<unknown>): void } | undefined;
+  try {
+    ctx = c.executionCtx;
+  } catch {
+    ctx = undefined;
+  }
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(fn().catch(() => {}));
+  }
+}
 
 export const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
@@ -75,31 +108,98 @@ app.get('/health', (c) => {
 });
 
 // ========================
-// PUBLIC HTML PAGES
+// SEO CRAWL, OG ASSET & PUBLIC HTML PAGES
 // ========================
+
+app.get('/robots.txt', (c) => {
+  const origin = (c.env.APP_URL || 'https://codepocket.dev').replace(/\/$/, '');
+  const body = `User-agent: *\nAllow: /\nDisallow: /app\nDisallow: /api/\n\nSitemap: ${origin}/sitemap.xml\n`;
+  c.header('Content-Type', 'text/plain; charset=utf-8');
+  c.header('Cache-Control', 'public, max-age=3600');
+  return c.body(body, 200);
+});
+
+app.get('/sitemap.xml', (c) => {
+  const origin = (c.env.APP_URL || 'https://codepocket.dev').replace(/\/$/, '');
+  const paths = [
+    '/',
+    '/vs/uptimerobot',
+    '/vs/betterstack',
+    '/tools/ssl-checker',
+    '/tools/api-latency-test',
+    '/terms',
+    '/privacy',
+  ];
+  const xml =
+    `<?xml version="1.0" encoding="UTF-8"?>\n` +
+    `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+    paths.map((p) => `  <url>\n    <loc>${origin}${p}</loc>\n  </url>`).join('\n') +
+    `\n</urlset>\n`;
+  c.header('Content-Type', 'application/xml; charset=utf-8');
+  c.header('Cache-Control', 'public, max-age=3600');
+  return c.body(xml, 200);
+});
+
+app.get('/og.svg', (c) => {
+  c.header('Content-Type', 'image/svg+xml; charset=utf-8');
+  c.header('Cache-Control', 'public, max-age=86400');
+  return c.body(buildOgCardSvg(), 200);
+});
 
 app.get('/', optionalAuth, (c) => {
   return c.html(renderLandingPage(c.get('user')));
 });
 
+app.get('/vs/uptimerobot', optionalAuth, (c) => {
+  return c.html(renderVsUptimeRobotPage(c.get('user')));
+});
+
+app.get('/vs/betterstack', optionalAuth, (c) => {
+  return c.html(renderVsBetterStackPage(c.get('user')));
+});
+
+app.get('/tools/ssl-checker', optionalAuth, (c) => {
+  return c.html(renderSslCheckerPage(c.get('user')));
+});
+
+app.get('/tools/api-latency-test', optionalAuth, (c) => {
+  return c.html(renderApiLatencyTestPage(c.get('user')));
+});
+
 app.get('/login', optionalAuth, (c) => {
-  if (c.get('user')) return c.redirect('/app');
+  const intent = parseAuthIntent({
+    plan: c.req.query('plan'),
+    period: c.req.query('period'),
+    cycle: c.req.query('cycle'),
+    prefill_url: c.req.query('prefill_url'),
+    prefill_status: c.req.query('prefill_status'),
+  });
+  if (c.get('user')) return c.redirect(buildAppNextUrl(intent));
   const googleEnabled = Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET);
   return c.html(
-    renderAuthPage('login', undefined, {
+    renderAuthPage('login', intent.plan, {
       googleEnabled,
       errorMessage: c.req.query('error'),
+      intent,
     })
   );
 });
 
 app.get('/signup', optionalAuth, (c) => {
-  if (c.get('user')) return c.redirect('/app');
+  const intent = parseAuthIntent({
+    plan: c.req.query('plan'),
+    period: c.req.query('period'),
+    cycle: c.req.query('cycle'),
+    prefill_url: c.req.query('prefill_url'),
+    prefill_status: c.req.query('prefill_status'),
+  });
+  if (c.get('user')) return c.redirect(buildAppNextUrl(intent));
   const googleEnabled = Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET);
   return c.html(
-    renderAuthPage('signup', c.req.query('plan'), {
+    renderAuthPage('signup', intent.plan, {
       googleEnabled,
       errorMessage: c.req.query('error'),
+      intent,
     })
   );
 });
@@ -252,6 +352,212 @@ app.post('/api/public/ping', async (c) => {
   });
 });
 
+app.post('/api/public/ssl-check', async (c) => {
+  let body: { url?: string };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'Invalid JSON body' }, 400);
+  }
+
+  let rawUrl = String(body.url || '').trim();
+  if (!rawUrl) {
+    return c.json({ error: 'URL is required' }, 400);
+  }
+  if (!/^https?:\/\//i.test(rawUrl)) {
+    rawUrl = `https://${rawUrl}`;
+  } else if (rawUrl.toLowerCase().startsWith('http://')) {
+    rawUrl = 'https://' + rawUrl.slice('http://'.length);
+  }
+
+  const validation = validateExternalUrl(rawUrl);
+  if (!validation.ok) {
+    return c.json({ error: validation.error }, 400);
+  }
+  const targetUrl = validation.normalizedUrl!;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  const started = Date.now();
+  const checkedHeaders = [
+    'strict-transport-security',
+    'content-security-policy',
+    'x-content-type-options',
+    'x-frame-options',
+    'referrer-policy',
+  ];
+
+  try {
+    const res = await fetch(targetUrl, {
+      method: 'GET',
+      headers: { 'User-Agent': 'CodePocket-SSL-Checker/1.0 (+https://codepocket.dev)' },
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    const latencyMs = Math.max(1, Date.now() - started);
+    const securityHeaders = checkedHeaders.map((name) => {
+      const value = res.headers.get(name);
+      return { name, present: Boolean(value), value: value ? value.slice(0, 180) : null };
+    });
+    const presentCount = securityHeaders.filter((h) => h.present).length;
+
+    return c.json({
+      url: targetUrl,
+      https_ok: true,
+      status_code: res.status,
+      latency_ms: latencyMs,
+      security_headers: securityHeaders,
+      score: `${presentCount}/${checkedHeaders.length}`,
+      error_message: null,
+      checked_at: new Date().toISOString(),
+    });
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - started);
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return c.json({
+      url: targetUrl,
+      https_ok: false,
+      status_code: null,
+      latency_ms: latencyMs,
+      security_headers: checkedHeaders.map((name) => ({ name, present: false, value: null })),
+      score: `0/${checkedHeaders.length}`,
+      error_message: isAbort
+        ? 'HTTPS connection timed out after 8000ms'
+        : err instanceof Error
+          ? err.message
+          : 'HTTPS/TLS connection failed',
+      checked_at: new Date().toISOString(),
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+app.post('/api/public/api-test', async (c) => {
+  let body: {
+    url?: string;
+    expected_status?: number;
+    json_path?: string | null;
+    json_expected?: string | null;
+  };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'Invalid JSON body' }, 400);
+  }
+
+  const validation = validateExternalUrl(String(body.url || ''));
+  if (!validation.ok) {
+    return c.json({ error: validation.error }, 400);
+  }
+
+  const targetUrl = validation.normalizedUrl!;
+  const expectedStatus = Number(body.expected_status ?? 200);
+  if (!Number.isInteger(expectedStatus) || expectedStatus < 100 || expectedStatus > 599) {
+    return c.json({ error: 'expected_status must be an integer between 100 and 599' }, 400);
+  }
+  const jsonPath = body.json_path ? String(body.json_path).trim().slice(0, 120) : null;
+  const jsonExpected =
+    body.json_expected !== undefined && body.json_expected !== null && String(body.json_expected) !== ''
+      ? String(body.json_expected).slice(0, 200)
+      : null;
+
+  const isHttps = targetUrl.startsWith('https://');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  const started = Date.now();
+
+  try {
+    const res = await fetch(targetUrl, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'CodePocket-API-Tester/1.0 (+https://codepocket.dev)',
+        Accept: 'application/json, text/plain;q=0.9, */*;q=0.8',
+      },
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    const latencyMs = Math.max(1, Date.now() - started);
+    let jsonExtracted: string | null = null;
+    let status: 'up' | 'down' = 'up';
+    let errorMessage: string | null = null;
+
+    if (res.status !== expectedStatus) {
+      status = 'down';
+      errorMessage = `Expected HTTP ${expectedStatus}, got ${res.status}`;
+    } else if (jsonPath) {
+      const text = (await res.text()).slice(0, 262144);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        status = 'down';
+        errorMessage = 'Response body is not valid JSON';
+      }
+      if (status === 'up') {
+        const val = extractJsonPath(parsed, jsonPath);
+        if (val === undefined) {
+          status = 'down';
+          errorMessage = `JSON path "${jsonPath}" not found in response`;
+        } else {
+          jsonExtracted = typeof val === 'string' ? val : JSON.stringify(val);
+          if (jsonExpected !== null && jsonExtracted !== jsonExpected) {
+            status = 'down';
+            errorMessage = `JSON "${jsonPath}" expected "${jsonExpected}", got "${jsonExtracted}"`;
+          }
+        }
+      }
+    }
+
+    return c.json({
+      url: targetUrl,
+      status,
+      status_code: res.status,
+      latency_ms: latencyMs,
+      ssl_ok: isHttps ? 1 : 0,
+      json_path: jsonPath,
+      json_extracted: jsonExtracted,
+      error_message: errorMessage,
+      checked_at: new Date().toISOString(),
+    });
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - started);
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return c.json({
+      url: targetUrl,
+      status: 'down',
+      status_code: null,
+      latency_ms: latencyMs,
+      ssl_ok: isHttps ? 0 : null,
+      json_path: jsonPath,
+      json_extracted: null,
+      error_message: isAbort
+        ? 'Request timed out after 8000ms'
+        : err instanceof Error
+          ? err.message
+          : 'Network error',
+      checked_at: new Date().toISOString(),
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+// Lifecycle email one-click unsubscribe (operational alerts stay active)
+app.get('/api/lifecycle/unsubscribe', async (c) => {
+  const uid = c.req.query('uid') || '';
+  const sig = c.req.query('sig') || '';
+  const valid = await verifyUnsubscribeSignature(c.env, uid, sig);
+  if (!valid) {
+    return c.text('Invalid unsubscribe link', 400);
+  }
+  await c.env.DB.prepare('UPDATE users SET lifecycle_opt_out = 1, updated_at = ? WHERE id = ?')
+    .bind(Math.floor(Date.now() / 1000), uid)
+    .run();
+  return c.html(
+    `<!doctype html><html lang="en"><body style="font-family:sans-serif;background:#0b0f17;color:#f1f5f9;padding:48px;text-align:center;"><h1>Unsubscribed from CodePocket tips</h1><p style="color:#94a3b8;">You will no longer receive onboarding or upgrade emails. Your downtime and recovery alerts remain active.</p><p><a href="/" style="color:#10b981;">Back to CodePocket</a></p></body></html>`
+  );
+});
+
 // ========================
 // AUTH API
 // ========================
@@ -273,6 +579,7 @@ app.post('/api/auth/signup', async (c) => {
     return c.json({ error: res.error }, res.status);
   }
   await createSession(c, res.user.id);
+  waitUntilSafe(c, () => sendLifecycleEmail(c.env, res.user, 'welcome'));
   return c.json({ user: res.user }, 201);
 });
 
@@ -304,6 +611,7 @@ app.get('/api/auth/me', requireAuth, (c) => {
 
 // Google OAuth 2.0
 const OAUTH_STATE_COOKIE = 'cp_oauth_state';
+const OAUTH_NEXT_COOKIE = 'cp_oauth_next';
 
 function getGoogleRedirectUri(c: { req: { url: string }; env: Env }): string {
   const origin = (c.env.APP_URL || new URL(c.req.url).origin).replace(/\/$/, '');
@@ -325,6 +633,26 @@ app.get('/api/auth/google', (c) => {
     maxAge: 600,
   });
 
+  const intent = parseAuthIntent({
+    plan: c.req.query('plan'),
+    period: c.req.query('period'),
+    cycle: c.req.query('cycle'),
+    prefill_url: c.req.query('prefill_url'),
+    prefill_status: c.req.query('prefill_status'),
+  });
+  const nextPath = sanitizeInternalNextPath(c.req.query('next') || buildAppNextUrl(intent));
+  if (nextPath !== '/app') {
+    setCookie(c, OAUTH_NEXT_COOKIE, nextPath, {
+      httpOnly: true,
+      secure: isHttps,
+      sameSite: 'Lax',
+      path: '/',
+      maxAge: 600,
+    });
+  } else {
+    deleteCookie(c, OAUTH_NEXT_COOKIE, { path: '/' });
+  }
+
   const params = new URLSearchParams({
     client_id: c.env.GOOGLE_CLIENT_ID,
     redirect_uri: getGoogleRedirectUri(c),
@@ -340,6 +668,9 @@ app.get('/api/auth/google/callback', async (c) => {
   if (!c.env.GOOGLE_CLIENT_ID || !c.env.GOOGLE_CLIENT_SECRET) {
     return c.redirect('/login?error=' + encodeURIComponent('Google sign-in is not configured yet'));
   }
+
+  const savedNext = sanitizeInternalNextPath(getCookie(c, OAUTH_NEXT_COOKIE));
+  deleteCookie(c, OAUTH_NEXT_COOKIE, { path: '/' });
 
   const oauthError = c.req.query('error');
   if (oauthError) {
@@ -405,7 +736,10 @@ app.get('/api/auth/google/callback', async (c) => {
   }
 
   await createSession(c, upserted.user.id);
-  return c.redirect('/app');
+  if (upserted.created) {
+    waitUntilSafe(c, () => sendLifecycleEmail(c.env, upserted.user, 'welcome'));
+  }
+  return c.redirect(savedNext);
 });
 
 // ========================
@@ -476,6 +810,9 @@ app.post('/api/monitors', requireAuth, async (c) => {
     .first<{ cnt: number }>();
 
   if ((countRow?.cnt || 0) >= limits.maxMonitors) {
+    if (user.plan === 'free') {
+      waitUntilSafe(c, () => sendLifecycleEmail(c.env, user, 'monitor_limit_hit'));
+    }
     return c.json(
       {
         error: `Monitor limit reached (${limits.maxMonitors} on ${limits.name} plan). Upgrade your plan to add more monitors.`,
@@ -687,6 +1024,22 @@ app.patch('/api/monitors/:id', requireAuth, async (c) => {
   }
 
   const isActive = body.is_active !== undefined ? (body.is_active ? 1 : 0) : existing.is_active;
+  if (isActive === 1 && existing.is_active === 0) {
+    const limits = getPlanLimits(user.plan);
+    const activeCountRow = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM monitors WHERE user_id = ? AND is_active = 1`
+    )
+      .bind(user.id)
+      .first<{ cnt: number }>();
+    if ((activeCountRow?.cnt || 0) >= limits.maxMonitors) {
+      return c.json(
+        {
+          error: `Active monitor limit reached (${limits.maxMonitors} on ${limits.name} plan). Upgrade to resume more monitors.`,
+        },
+        403
+      );
+    }
+  }
   const status =
     isActive === 0 ? 'paused' : existing.status === 'paused' ? 'pending' : existing.status;
   const now = Math.floor(Date.now() / 1000);
@@ -1166,6 +1519,11 @@ app.post('/api/cron/run', async (c) => {
 export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runScheduledChecks(env));
+    ctx.waitUntil(
+      Promise.all([
+        runScheduledChecks(env),
+        runLifecycleEmailChecks(env).catch(() => undefined),
+      ])
+    );
   },
 };

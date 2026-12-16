@@ -22,7 +22,7 @@ export function renderTermsPage(user: SafeUser | null): string {
     </div>
   </section>`;
 
-  return renderPageShell({ title: 'Terms of Service — CodePocket', user, body });
+  return renderPageShell({ title: 'Terms of Service — CodePocket', canonicalPath: '/terms', user, body });
 }
 
 export function renderPrivacyPage(user: SafeUser | null): string {
@@ -44,5 +44,5 @@ export function renderPrivacyPage(user: SafeUser | null): string {
     </div>
   </section>`;
 
-  return renderPageShell({ title: 'Privacy Policy — CodePocket', user, body });
+  return renderPageShell({ title: 'Privacy Policy — CodePocket', canonicalPath: '/privacy', user, body });
 }

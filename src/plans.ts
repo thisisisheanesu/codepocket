@@ -76,7 +76,7 @@ export const PLANS: Record<PlanId, PlanLimits> = {
     monthlyPriceUsd: 12,
     yearlyPriceUsd: 115,
     maxMonitors: 100,
-    minIntervalSeconds: 30,
+    minIntervalSeconds: 60,
     maxStatusPages: 5,
     allowedChannels: ['email', 'telegram', 'discord', 'slack', 'webhook'],
     assertions: true,
@@ -87,11 +87,11 @@ export const PLANS: Record<PlanId, PlanLimits> = {
     webhookRetries: 3,
     highlights: [
       '100 monitors',
-      '30-second check interval',
+      '1-minute check interval',
       '5 public status pages',
       'Incident history REST API',
       'Custom request headers',
-      'Priority webhook retries (3x backoff)',
+      'Webhook delivery retries (3 attempts)',
     ],
   },
 };

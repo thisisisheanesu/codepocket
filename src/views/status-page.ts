@@ -118,15 +118,21 @@ export function renderPublicStatusPage(
         ${incidentsHtml}
       </div>
 
-      <p class="muted" style="text-align:center;font-size:0.82rem;margin-top:24px;">
-        Powered by <a href="/" style="color:var(--accent);font-weight:600;">CodePocket</a>
-      </p>
+      <div class="muted" style="text-align:center;font-size:0.84rem;margin-top:26px;">
+        Monitoring powered by <a href="https://codepocket.dev/?ref=status&amp;utm_source=status&amp;utm_medium=referral#ping" style="color:var(--accent);font-weight:700;">CodePocket</a>
+        ${
+          downCount === 0
+            ? ` · <a href="https://codepocket.dev/?ref=status&amp;utm_source=status&amp;utm_medium=referral#ping" style="color:var(--text);text-decoration:underline;">Create a free status page →</a>`
+            : ''
+        }
+      </div>
     </div>
   </section>`;
 
   return renderPageShell({
     title: `${page.title} — Status`,
     description: page.description || `Live uptime status for ${page.title}`,
+    noindex: true,
     user: null,
     body,
     hideFooter: true,

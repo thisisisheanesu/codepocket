@@ -1,6 +1,6 @@
 # CodePocket (`codepocket.dev`)
 
-Affordable **uptime, API, SSL & webhook monitoring SaaS** for indie founders and developers — beating BetterStack, Pingdom, and UptimeRobot by **3–5× on price** while running at near-zero fixed cost on **Cloudflare Workers + D1**.
+Affordable **uptime, API, HTTPS & webhook monitoring SaaS** for indie founders and developers — starting at **$5/mo for 25 one-minute monitors** while running at near-zero fixed cost on **Cloudflare Workers + D1**.
 
 ## Pricing Tiers
 
@@ -8,7 +8,7 @@ Affordable **uptime, API, SSL & webhook monitoring SaaS** for indie founders and
 | --- | --- | --- | --- | --- | --- | --- |
 | **Free** | **$0/mo** | 3 | 5 min | Email | 1 | 30-day history |
 | **Pocket** | **$5/mo** ($48/yr) | 25 | 1 min | Telegram, Discord, Slack, Webhook, Email | 2 | Keyword & JSON assertions, SSL check, SVG badges |
-| **Team** | **$12/mo** ($115/yr) | 100 | 30 sec | All channels | 5 | Custom headers, Incident API, 3× priority webhook retries |
+| **Team** | **$12/mo** ($115/yr) | 100 | 1 min | All channels | 5 | Custom headers, Incident API, 3× webhook delivery retries |
 
 ## Architecture
 
