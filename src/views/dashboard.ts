@@ -238,7 +238,7 @@ export function renderDashboardPage(user: SafeUser, billingProvider: BillingProv
           <h3 style="margin-top:0;">Incident History REST API (Team)</h3>
           <p class="muted" style="font-size:0.88rem;">Use your personal API key to query incident history programmatically:</p>
           <pre class="mono" style="background:var(--bg);padding:12px;border-radius:8px;border:1px solid var(--border);overflow-x:auto;font-size:0.8rem;">curl -H "Authorization: Bearer ${escapeHtml(user.api_key)}" \\
-  "\${location.origin}/api/incidents"</pre>
+  "https://codepocket.dev/api/incidents"</pre>
           <div style="margin-top:14px;">
             <div class="label">Your API Key</div>
             <input class="input mono" readonly value="${escapeHtml(user.api_key)}" onclick="this.select()" />
