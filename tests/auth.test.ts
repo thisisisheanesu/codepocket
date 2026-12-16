@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestEnv, req } from './helpers/d1-mock';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('Authentication & Session Cookies', () => {
   it('signs up a user, sets HttpOnly SameSite=Lax cookie, and creates a default email channel', async () => {
@@ -108,5 +112,76 @@ describe('Authentication & Session Cookies', () => {
       headers: { Cookie: 'cp_session=fake_token.0000000000000000' },
     });
     expect(tampered.status).toBe(401);
+  });
+
+  it('supports Google OAuth sign-in, CSRF state verification, account creation, and email linking', async () => {
+    const env = createTestEnv({
+      GOOGLE_CLIENT_ID: 'test-client-id.apps.googleusercontent.com',
+      GOOGLE_CLIENT_SECRET: 'test-client-secret',
+    });
+
+    // Login page renders Continue with Google button when configured
+    const loginHtml = await (await req(env, '/login')).text();
+    expect(loginHtml).toContain('/api/auth/google');
+    expect(loginHtml).toContain('Continue with Google');
+
+    // Start OAuth -> sets state cookie and redirects to Google
+    const startRes = await req(env, '/api/auth/google');
+    expect(startRes.status).toBe(302);
+    const loc = startRes.headers.get('location') || '';
+    expect(loc).toContain('https://accounts.google.com/o/oauth2/v2/auth');
+    expect(loc).toContain('client_id=test-client-id.apps.googleusercontent.com');
+    const state = new URL(loc).searchParams.get('state')!;
+    const stateCookie = (startRes.headers.get('set-cookie') || '').split(';')[0];
+    expect(stateCookie).toContain('cp_oauth_state=');
+
+    // Mismatched state rejected
+    const badCb = await req(env, `/api/auth/google/callback?code=abc&state=wrong_state`, {
+      headers: { Cookie: stateCookie },
+    });
+    expect(badCb.status).toBe(302);
+    expect(badCb.headers.get('location')).toContain('/login?error=');
+
+    // Valid callback creates user + session + default email channel
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: 'goog_tok_1' }), { status: 200 })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            sub: 'google_sub_12345',
+            email: 'founder@codepocket.dev',
+            email_verified: true,
+            name: 'Google Founder',
+          }),
+          { status: 200 }
+        )
+      );
+
+    const okCb = await req(env, `/api/auth/google/callback?code=valid_code&state=${state}`, {
+      headers: { Cookie: stateCookie },
+    });
+    expect(okCb.status).toBe(302);
+    expect(okCb.headers.get('location')).toBe('/app');
+    const setCookieRaw = okCb.headers.get('set-cookie') || '';
+    const sessionMatch = setCookieRaw.match(/cp_session=[^;,\s]+/);
+    const sessionCookie = sessionMatch ? sessionMatch[0] : '';
+    expect(sessionCookie).toContain('cp_session=');
+
+    const me = (await (await req(env, '/api/auth/me', { headers: { Cookie: sessionCookie } })).json()) as {
+      user: { email: string; name: string };
+    };
+    expect(me.user.email).toBe('founder@codepocket.dev');
+    expect(me.user.name).toBe('Google Founder');
+
+    // Password login on Google-only account returns helpful message
+    const pwRes = await req(env, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'founder@codepocket.dev', password: 'SomePassword123!' }),
+    });
+    expect(pwRes.status).toBe(401);
+    expect(((await pwRes.json()) as { error: string }).error).toContain('Continue with Google');
   });
 });

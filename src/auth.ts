@@ -219,10 +219,87 @@ export async function authenticateUser(
     return { ok: false, error: 'Invalid email or password' };
   }
 
+  if (row.password_hash.startsWith('oauth_')) {
+    return { ok: false, error: 'This account uses Google Sign-In. Please click "Continue with Google".' };
+  }
+
   const valid = await verifyPassword(password, row.password_hash);
   if (!valid) {
     return { ok: false, error: 'Invalid email or password' };
   }
 
   return { ok: true, user: toSafeUser(row) };
+}
+
+export async function upsertGoogleUser(
+  env: Env,
+  input: { googleId: string; email: string; name?: string }
+): Promise<{ ok: true; user: SafeUser; created: boolean } | { ok: false; error: string }> {
+  const googleId = (input.googleId || '').trim();
+  const email = (input.email || '').trim().toLowerCase();
+  const name = (input.name || '').trim().slice(0, 80);
+
+  if (!googleId || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, error: 'Invalid Google profile payload' };
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+
+  // 1. Match by google_id first
+  const byGoogle = await env.DB.prepare(
+    `SELECT id, email, name, password_hash, google_id, plan, api_key, created_at, updated_at
+     FROM users WHERE google_id = ?`
+  )
+    .bind(googleId)
+    .first<UserRow>();
+  if (byGoogle) {
+    return { ok: true, user: toSafeUser(byGoogle), created: false };
+  }
+
+  // 2. Match existing email account and link google_id
+  const byEmail = await env.DB.prepare(
+    `SELECT id, email, name, password_hash, google_id, plan, api_key, created_at, updated_at
+     FROM users WHERE email = ?`
+  )
+    .bind(email)
+    .first<UserRow>();
+  if (byEmail) {
+    await env.DB.prepare('UPDATE users SET google_id = ?, updated_at = ? WHERE id = ?')
+      .bind(googleId, now, byEmail.id)
+      .run();
+    return { ok: true, user: toSafeUser(byEmail), created: false };
+  }
+
+  // 3. Create new user + default email alert channel
+  const id = randomId('usr');
+  const apiKey = `cp_live_${randomToken(20)}`;
+  const passwordHash = `oauth_google_${randomToken(32)}`;
+  const displayName = name || email.split('@')[0];
+
+  await env.DB.prepare(
+    `INSERT INTO users (id, email, name, password_hash, google_id, plan, api_key, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'free', ?, ?, ?)`
+  )
+    .bind(id, email, displayName, passwordHash, googleId, apiKey, now, now)
+    .run();
+
+  await env.DB.prepare(
+    `INSERT INTO alert_channels (id, user_id, type, name, config_json, is_active, created_at, updated_at)
+     VALUES (?, ?, 'email', 'Primary Email', ?, 1, ?, ?)`
+  )
+    .bind(randomId('chn'), id, JSON.stringify({ to: email }), now, now)
+    .run();
+
+  return {
+    ok: true,
+    created: true,
+    user: {
+      id,
+      email,
+      name: displayName,
+      plan: 'free',
+      api_key: apiKey,
+      created_at: now,
+    },
+  };
 }

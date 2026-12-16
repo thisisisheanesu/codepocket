@@ -14,6 +14,9 @@ export interface Env {
   BILLING_PROVIDER?: string;
   EMAIL_FROM?: string;
   RESEND_API_KEY?: string;
+  // Google OAuth
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
   // Dodo Payments
   DODO_API_KEY?: string;
   DODO_API_BASE?: string;
@@ -36,6 +39,7 @@ export interface UserRow {
   email: string;
   name: string;
   password_hash: string;
+  google_id?: string | null;
   plan: PlanId;
   api_key: string;
   created_at: number;

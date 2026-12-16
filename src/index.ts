@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type {
   AlertChannelRow,
   AppVariables,
@@ -15,6 +16,7 @@ import type {
 import { getPlanLimits, PLANS } from './plans';
 import {
   randomId,
+  randomToken,
   sanitizeSlug,
   timingSafeEqual,
   validateExternalUrl,
@@ -26,6 +28,7 @@ import {
   optionalAuth,
   registerUser,
   requireAuth,
+  upsertGoogleUser,
 } from './auth';
 import {
   executeProbe,
@@ -81,12 +84,24 @@ app.get('/', optionalAuth, (c) => {
 
 app.get('/login', optionalAuth, (c) => {
   if (c.get('user')) return c.redirect('/app');
-  return c.html(renderAuthPage('login'));
+  const googleEnabled = Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET);
+  return c.html(
+    renderAuthPage('login', undefined, {
+      googleEnabled,
+      errorMessage: c.req.query('error'),
+    })
+  );
 });
 
 app.get('/signup', optionalAuth, (c) => {
   if (c.get('user')) return c.redirect('/app');
-  return c.html(renderAuthPage('signup', c.req.query('plan')));
+  const googleEnabled = Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET);
+  return c.html(
+    renderAuthPage('signup', c.req.query('plan'), {
+      googleEnabled,
+      errorMessage: c.req.query('error'),
+    })
+  );
 });
 
 app.get('/terms', optionalAuth, (c) => {
@@ -285,6 +300,112 @@ app.post('/api/auth/logout', async (c) => {
 app.get('/api/auth/me', requireAuth, (c) => {
   const user = c.get('user')!;
   return c.json({ user, limits: getPlanLimits(user.plan) });
+});
+
+// Google OAuth 2.0
+const OAUTH_STATE_COOKIE = 'cp_oauth_state';
+
+function getGoogleRedirectUri(c: { req: { url: string }; env: Env }): string {
+  const origin = (c.env.APP_URL || new URL(c.req.url).origin).replace(/\/$/, '');
+  return `${origin}/api/auth/google/callback`;
+}
+
+app.get('/api/auth/google', (c) => {
+  if (!c.env.GOOGLE_CLIENT_ID || !c.env.GOOGLE_CLIENT_SECRET) {
+    return c.redirect('/login?error=' + encodeURIComponent('Google sign-in is not configured yet'));
+  }
+
+  const state = randomToken(24);
+  const isHttps = c.req.url.startsWith('https://') || c.req.header('x-forwarded-proto') === 'https';
+  setCookie(c, OAUTH_STATE_COOKIE, state, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: 'Lax',
+    path: '/',
+    maxAge: 600,
+  });
+
+  const params = new URLSearchParams({
+    client_id: c.env.GOOGLE_CLIENT_ID,
+    redirect_uri: getGoogleRedirectUri(c),
+    response_type: 'code',
+    scope: 'openid email profile',
+    state,
+    prompt: 'select_account',
+  });
+  return c.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+});
+
+app.get('/api/auth/google/callback', async (c) => {
+  if (!c.env.GOOGLE_CLIENT_ID || !c.env.GOOGLE_CLIENT_SECRET) {
+    return c.redirect('/login?error=' + encodeURIComponent('Google sign-in is not configured yet'));
+  }
+
+  const oauthError = c.req.query('error');
+  if (oauthError) {
+    deleteCookie(c, OAUTH_STATE_COOKIE, { path: '/' });
+    return c.redirect('/login?error=' + encodeURIComponent('Google sign-in was cancelled'));
+  }
+
+  const code = c.req.query('code') || '';
+  const state = c.req.query('state') || '';
+  const savedState = getCookie(c, OAUTH_STATE_COOKIE) || '';
+  deleteCookie(c, OAUTH_STATE_COOKIE, { path: '/' });
+
+  if (!code || !state || !savedState || !timingSafeEqual(state, savedState)) {
+    return c.redirect('/login?error=' + encodeURIComponent('Invalid or expired OAuth state. Please try again.'));
+  }
+
+  const tokenBody = new URLSearchParams({
+    code,
+    client_id: c.env.GOOGLE_CLIENT_ID,
+    client_secret: c.env.GOOGLE_CLIENT_SECRET,
+    redirect_uri: getGoogleRedirectUri(c),
+    grant_type: 'authorization_code',
+  });
+
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: tokenBody.toString(),
+  });
+  if (!tokenRes.ok) {
+    return c.redirect('/login?error=' + encodeURIComponent('Failed to exchange Google authorization code'));
+  }
+
+  const tokenData = (await tokenRes.json()) as { access_token?: string };
+  if (!tokenData.access_token) {
+    return c.redirect('/login?error=' + encodeURIComponent('Google did not return an access token'));
+  }
+
+  const userInfoRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+    headers: { Authorization: `Bearer ${tokenData.access_token}` },
+  });
+  if (!userInfoRes.ok) {
+    return c.redirect('/login?error=' + encodeURIComponent('Failed to fetch Google profile'));
+  }
+
+  const profile = (await userInfoRes.json()) as {
+    sub?: string;
+    email?: string;
+    email_verified?: boolean;
+    name?: string;
+  };
+  if (!profile.sub || !profile.email || profile.email_verified === false) {
+    return c.redirect('/login?error=' + encodeURIComponent('A verified Google email address is required'));
+  }
+
+  const upserted = await upsertGoogleUser(c.env, {
+    googleId: profile.sub,
+    email: profile.email,
+    name: profile.name,
+  });
+  if (!upserted.ok) {
+    return c.redirect('/login?error=' + encodeURIComponent(upserted.error));
+  }
+
+  await createSession(c, upserted.user.id);
+  return c.redirect('/app');
 });
 
 // ========================

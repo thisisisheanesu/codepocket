@@ -10,10 +10,10 @@ const { DatabaseSync } = require('node:sqlite') as {
   DatabaseSync: new (location: string) => DatabaseSyncType;
 };
 
-const MIGRATION_SQL = readFileSync(
-  resolve(process.cwd(), 'migrations/0001_init.sql'),
-  'utf8'
-);
+const MIGRATION_SQL = [
+  readFileSync(resolve(process.cwd(), 'migrations/0001_init.sql'), 'utf8'),
+  readFileSync(resolve(process.cwd(), 'migrations/0002_google_oauth.sql'), 'utf8'),
+].join('\n');
 
 type BindValue = string | number | null | Uint8Array;
 
